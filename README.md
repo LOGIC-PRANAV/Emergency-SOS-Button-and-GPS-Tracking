@@ -49,7 +49,7 @@ The system consists of three main sections:
 ## Software & Technologies
 
 - Arduino IDE
-- ESP32 Arduino Core
+- ESP32 Devkit
 - Embedded C/C++
 - TinyGSM Library
 - TinyGPSPlus Library
