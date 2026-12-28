@@ -1,0 +1,199 @@
+# Setup Guide – ESP32 Emergency SOS & GPS Tracking System
+
+This guide explains how to configure, install libraries, connect hardware and upload the firmware for the ESP32 Emergency SOS and GPS Tracking System.
+
+## 1. Requirements
+
+### Hardware Requirements
+
+- ESP32 DevKit V1
+- SIM800L GSM Module
+- NEO-6M GPS Module
+- SOS Push Button
+- 2 × 18650 Li-ion batteries
+- DC-DC Buck Converter
+- Connecting wires
+- SIM card with active SMS, voice calling and GPRS services
+
+### Software Requirements
+
+- Arduino IDE
+- ESP32 Board Package
+- TinyGSM Library
+- TinyGPSPlus Library
+- ThingSpeak Account
+
+## 2. Install Arduino IDE
+
+1. Download and install Arduino IDE.
+2. Open Arduino IDE.
+3. Navigate to **File → Preferences**.
+4. Add the ESP32 board package URL in Additional Boards Manager URLs:
+
+`https://espressif.github.io/arduino-esp32/package_esp32_index.json`
+
+5. Open **Tools → Board → Boards Manager**.
+6. Search for ESP32.
+7. Install the ESP32 board package.
+
+## 3. Install Required Libraries
+
+Open Arduino IDE and navigate to:
+
+**Sketch → Include Library → Manage Libraries**
+
+Search and install:
+
+| Library | Purpose |
+|---|---|
+| TinyGSM | GSM communication using SIM800L |
+| TinyGPSPlus | GPS data parsing |
+
+## 4. Hardware Connections
+
+Connect the modules according to the wiring diagram.
+
+### ESP32 – SIM800L
+
+| SIM800L | ESP32 |
+|---|---|
+| TX | GPIO16 |
+| RX | GPIO17 |
+| GND | Common GND |
+
+### ESP32 – NEO-6M GPS
+
+| NEO-6M | ESP32 |
+|---|---|
+| TX | GPIO32 |
+| RX | GPIO33 |
+| GND | Common GND |
+
+### SOS Push Button
+
+| Button | ESP32 |
+|---|---|
+| One terminal | GPIO4 |
+| Other terminal | GND |
+
+The firmware uses the ESP32 internal pull-up resistor.
+
+## 5. Power Supply Configuration
+
+- Power the ESP32 using a suitable regulated supply.
+- SIM800L requires a dedicated stable 3.7–4.2 V supply capable of approximately 2 A peak current.
+- Power the GPS module according to its breakout-board specifications.
+- Connect all module grounds together.
+- Do not connect the 7.4 V battery directly to SIM800L.
+
+## 6. Configure the Firmware
+
+Open:
+
+`Code/Emergency_SOS.ino`
+
+Update the following configuration parameters.
+
+### GSM APN
+
+Configure the APN according to your SIM network.
+
+```cpp
+const char apn[] = "www";
+```
+
+### ThingSpeak API Key
+
+Create a ThingSpeak channel with these fields:
+
+- Field 1: Latitude
+- Field 2: Longitude
+- Field 3: SOS Status
+
+Copy the channel Write API Key.
+
+```cpp
+const char apiKey[] = "YOUR_WRITE_API_KEY";
+```
+
+### Emergency Contact Number
+
+Configure the emergency contact number with the country code.
+
+```cpp
+const char* contacts[] = {
+    "+91XXXXXXXXXX"
+};
+```
+
+Replace the placeholder with your intended emergency contact number.
+
+**Security:** Do not upload personal phone numbers or your actual ThingSpeak Write API Key to a public GitHub repository.
+
+## 7. Upload the Firmware
+
+1. Connect ESP32 to your computer using USB.
+2. Open `Emergency_SOS.ino`.
+3. Select **Tools → Board → ESP32 Dev Module** (or your matching ESP32 board).
+4. Select the correct COM port.
+5. Click Verify to compile the program.
+6. Click Upload to flash the firmware.
+7. Open Serial Monitor.
+8. Set the baud rate to **115200**.
+
+The ESP32 will initialize the GPS and GSM modules and attempt to connect to the cellular network.
+
+## 8. Operating Instructions
+
+| Button Operation | Function |
+|---|---|
+| Hold for 2 seconds | Activate SOS |
+| Hold for 5 seconds | Cancel SOS |
+
+### Emergency Mode
+
+When SOS is activated:
+
+1. Emergency SMS is sent to registered contacts.
+2. The SMS contains a Google Maps location link if GPS coordinates are available.
+3. Automated emergency calls are initiated.
+4. GPS coordinates are uploaded to ThingSpeak.
+5. Updated location SMS messages are sent periodically.
+6. The onboard LED blinks while SOS is active.
+
+### Cancellation
+
+Hold the SOS button for 5 seconds to cancel the emergency mode.
+
+The system updates the ThingSpeak SOS status to normal when a valid GPS location is available.
+
+## 9. Troubleshooting
+
+| Problem | Possible Solution |
+|---|---|
+| SIM800L not initializing | Check power supply and UART connections |
+| GSM network unavailable | Check SIM activation, signal and network compatibility |
+| GPS location unavailable | Move GPS antenna outdoors with a clear sky view |
+| SMS not received | Check SIM balance, SMS service and contact number |
+| ThingSpeak upload fails | Verify APN, GPRS connectivity and Write API Key |
+| ESP32 resets during GSM transmission | Check SIM800L supply stability and peak current capability |
+
+## 10. Important Notes
+
+- SIM800L is a 2G GSM/GPRS module. Confirm that 2G service is available with your operator.
+- GPS positioning may take time, especially indoors.
+- Test emergency calls and SMS using consenting personal contacts.
+- This is an educational prototype, not a certified emergency response device.
+- Never rely on this prototype as the sole means of requesting emergency assistance.
+
+---
+
+**Project:** ESP32 Emergency SOS & GPS Tracking System
+
+**Controller:** ESP32 DevKit V1
+
+**Communication:** SIM800L GSM/GPRS
+
+**Positioning:** NEO-6M GPS
+
+**Cloud Platform:** ThingSpeak
