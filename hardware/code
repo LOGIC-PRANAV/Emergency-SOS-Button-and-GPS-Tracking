@@ -1,1 +1,294 @@
 
+#define TINY_GSM_MODEM_SIM800
+#include <TinyGsmClient.h>
+#include <TinyGPSPlus.h>
+
+const char apn[] = "www";
+const char apiKey[] = "YOUR_WRITE_API_KEY";
+
+const char* contacts[] = { "+91xxxxxxxxxx" };
+
+const int CALL_ROUNDS = 3;
+const uint32_t CALL_GAP_MS = 120000;
+const uint32_t SMS_GAP_MS = 180000;
+const uint32_t RING_TIME_MS = 30000;
+
+const int NUM_CONTACTS = sizeof(contacts) / sizeof(contacts[0]);
+
+const char host[] = "api.thingspeak.com";
+
+#define BTN_PIN 4
+#define LED_PIN 2
+#define GPS_RX_PIN 32
+#define GPS_TX_PIN 33
+
+const uint32_t SEND_INTERVAL_MS = 20000;
+const uint32_t SOS_HOLD_MS = 2000;
+const uint32_t CANCEL_HOLD_MS = 5000;
+const uint32_t DEBOUNCE_MS = 30;
+
+#define SerialAT Serial2
+HardwareSerial gpsSerial(1);
+
+TinyGPSPlus gps;
+TinyGsm modem(SerialAT);
+TinyGsmClient client(modem);
+
+volatile bool sosActive = false;
+volatile bool sosPending = false;
+volatile bool cancelPending = false;
+
+bool hasLast = false;
+double lastLat = 0, lastLon = 0;
+uint32_t lastFixMillis = 0;
+bool sentFirstFixSms = false;
+uint32_t lastSend = 0;
+int callsDone = 0;
+uint32_t nextCallAt = 0;
+uint32_t nextSmsAt = 0;
+
+void buttonTask(void *pv) {
+  bool lastRaw = false, stable = false, fired = false;
+  uint32_t changedAt = 0, downAt = 0;
+
+  for (;;) {
+    bool raw = (digitalRead(BTN_PIN) == LOW);
+    uint32_t now = millis();
+
+    if (raw != lastRaw) {
+      lastRaw = raw;
+      changedAt = now;
+    }
+
+    if (now - changedAt >= DEBOUNCE_MS && stable != raw) {
+      stable = raw;
+      if (stable) {
+        downAt = now;
+        fired = false;
+      }
+    }
+
+    if (stable && !fired) {
+      uint32_t held = now - downAt;
+      if (!sosActive && held >= SOS_HOLD_MS) {
+        fired = true;
+        sosPending = true;
+      } else if (sosActive && held >= CANCEL_HOLD_MS) {
+        fired = true;
+        cancelPending = true;
+      }
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+}
+
+bool waitAndWatch(uint32_t ms) {
+  uint32_t t = millis();
+  while (millis() - t < ms) {
+    while (gpsSerial.available()) gps.encode(gpsSerial.read());
+    if (cancelPending) return false;
+    delay(5);
+  }
+  return true;
+}
+
+bool connectNet() {
+  Serial.print("Waiting for network...");
+  if (!modem.waitForNetwork(60000L)) {
+    Serial.println(" FAIL");
+    return false;
+  }
+  Serial.println(" OK");
+
+  Serial.print("Connecting GPRS...");
+  if (!modem.gprsConnect(apn, "", "")) {
+    Serial.println(" FAIL");
+    return false;
+  }
+  Serial.println(" OK");
+  return true;
+}
+
+bool sendLocation(double lat, double lon, bool sos) {
+  if (!modem.isGprsConnected()) {
+    Serial.println("GPRS lost, reconnecting...");
+    if (!connectNet()) return false;
+  }
+
+  Serial.print("Connecting to ThingSpeak...");
+  if (!client.connect(host, 80)) {
+    Serial.println(" FAIL");
+    return false;
+  }
+  Serial.println(" OK");
+
+  client.print(String("GET /update?api_key=") + apiKey +
+               "&field1=" + String(lat, 6) +
+               "&field2=" + String(lon, 6) +
+               "&field3=" + (sos ? "1" : "0") +
+               " HTTP/1.1\r\nHost: " + host +
+               "\r\nConnection: close\r\n\r\n");
+
+  uint32_t t = millis();
+  while (client.connected() && millis() - t < 8000) {
+    while (client.available()) {
+      Serial.write(client.read());
+      t = millis();
+    }
+  }
+  client.stop();
+  Serial.println("\n--- sent ---");
+  return true;
+}
+
+String sosMessage(bool update) {
+  String msg = update ? "SOS UPDATE. " : "SOS! I need help. ";
+  if (hasLast) {
+    msg += String("Location: https://maps.google.com/?q=") +
+           String(lastLat, 6) + "," + String(lastLon, 6);
+    uint32_t ageS = (millis() - lastFixMillis) / 1000;
+    if (ageS > 60) {
+      msg += " (last GPS fix " + String(ageS / 60) + " min ago)";
+    }
+  } else {
+    msg += "GPS location not available yet.";
+  }
+  return msg;
+}
+
+void smsAll(const String &msg) {
+  for (int i = 0; i < NUM_CONTACTS; i++) {
+    Serial.print("SMS to ");
+    Serial.print(contacts[i]);
+    Serial.print(": ");
+    Serial.println(modem.sendSMS(contacts[i], msg) ? "sent" : "FAILED");
+  }
+}
+
+void doCallRound() {
+  Serial.printf("\n--- Call round %d of %d ---\n", callsDone + 1, CALL_ROUNDS);
+  for (int i = 0; i < NUM_CONTACTS; i++) {
+    Serial.print("Calling ");
+    Serial.println(contacts[i]);
+    if (modem.callNumber(contacts[i])) {
+      bool ok = waitAndWatch(RING_TIME_MS);
+      modem.callHangup();
+      Serial.println("Call ended");
+      if (!ok) return;
+    } else {
+      Serial.println("Call FAILED");
+    }
+    if (!waitAndWatch(2000)) return;
+  }
+}
+
+void triggerSOS() {
+  sosActive = true;
+  callsDone = 0;
+  Serial.println("\n*** SOS TRIGGERED ***");
+
+  smsAll(sosMessage(false));
+  sentFirstFixSms = hasLast;
+
+  if (hasLast) sendLocation(lastLat, lastLon, true);
+
+  doCallRound();
+  callsDone = 1;
+
+  uint32_t now = millis();
+  nextCallAt = now + CALL_GAP_MS;
+  nextSmsAt = now + SMS_GAP_MS;
+  lastSend = now;
+}
+
+void cancelSOS() {
+  sosActive = false;
+  Serial.println("\n*** SOS CANCELLED ***");
+  if (hasLast) sendLocation(lastLat, lastLon, false);
+  lastSend = millis();
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+  Serial.println("\nGPS tracker with SOS (v3) starting...");
+
+  pinMode(BTN_PIN, INPUT_PULLUP);
+  pinMode(LED_PIN, OUTPUT);
+
+  xTaskCreatePinnedToCore(buttonTask, "btn", 2048, NULL, 1, NULL, 0);
+
+  gpsSerial.setRxBufferSize(1024);
+  gpsSerial.begin(9600, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+  SerialAT.begin(9600, SERIAL_8N1, 16, 17);
+  delay(3000);
+
+  Serial.println("Initializing modem...");
+  modem.restart();
+  Serial.println(modem.getModemInfo());
+
+  connectNet();
+}
+
+void loop() {
+  while (gpsSerial.available()) gps.encode(gpsSerial.read());
+
+  bool fix = gps.location.isValid() && gps.location.age() < 5000;
+  if (fix) {
+    lastLat = gps.location.lat();
+    lastLon = gps.location.lng();
+    lastFixMillis = millis();
+    hasLast = true;
+  }
+
+  if (cancelPending) {
+    cancelPending = false;
+    if (sosActive) cancelSOS();
+  }
+
+  if (sosPending) {
+    sosPending = false;
+    if (!sosActive) triggerSOS();
+  }
+
+  if (sosActive) {
+    if (!sentFirstFixSms && hasLast && !cancelPending) {
+      sentFirstFixSms = true;
+      smsAll(sosMessage(true));
+      nextSmsAt = millis() + SMS_GAP_MS;
+    }
+
+    if (callsDone < CALL_ROUNDS && millis() >= nextCallAt) {
+      doCallRound();
+      callsDone++;
+      nextCallAt = millis() + CALL_GAP_MS;
+      if (callsDone >= CALL_ROUNDS) Serial.println("Call rounds finished (location still updating)");
+    }
+
+    if (sosActive && !cancelPending && millis() >= nextSmsAt) {
+      smsAll(sosMessage(true));
+      nextSmsAt = millis() + SMS_GAP_MS;
+    }
+  }
+
+  digitalWrite(LED_PIN, sosActive ? ((millis() / 300) % 2) : LOW);
+
+  static uint32_t lastStatus = 0;
+  if (millis() - lastStatus > 5000) {
+    lastStatus = millis();
+    Serial.printf("SOS: %s | Calls: %d/%d | Fix: %s | Sats: %d | Btn: %s",
+                  sosActive ? "ACTIVE" : "off", callsDone, CALL_ROUNDS,
+                  fix ? "YES" : "NO",
+                  gps.satellites.isValid() ? (int)gps.satellites.value() : 0,
+                  digitalRead(BTN_PIN) == LOW ? "DOWN" : "up");
+    if (fix) Serial.printf(" | Lat %.6f Lon %.6f", lastLat, lastLon);
+    Serial.println();
+  }
+
+  if (fix && !cancelPending && millis() - lastSend > SEND_INTERVAL_MS) {
+    lastSend = millis();
+    sendLocation(lastLat, lastLon, sosActive);
+  }
+}
+
