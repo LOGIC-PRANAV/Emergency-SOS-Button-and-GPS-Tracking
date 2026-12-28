@@ -35,6 +35,7 @@ The device continues updating the user's location until the SOS alert is cancell
 | Connecting Wires       | Hardware interconnections |
 
 ## Hardware Architecture
+<img width="837" height="961" alt="SOS" src="https://github.com/user-attachments/assets/44cd4a45-0e5c-4487-83d8-65eb1731e139" />
 
 The system consists of three main sections:
 
